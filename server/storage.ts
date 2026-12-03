@@ -1,70 +1,20 @@
-// Preconfigured storage helpers for Manus WebDev templates
-// Uses the Biz-provided storage proxy (Authorization: Bearer <token>)
+// Arquivos da campanha (imagem do corpo e anexos) ficam no storage do Xano, como PÚBLICOS:
+// o e-mail de quem recebe carrega a imagem por essa URL e o nodemailer baixa o anexo por ela.
+// O upload passa pelo endpoint POST /arquivo/enviar do grupo de API "mala-direta-arquivos",
+// protegido por uma chave cujo SHA-256 fica no Xano (ver scripts/criar-endpoint-arquivos.mts).
+// Substitui o storage da Manus (forge.manus.ai) em 03/12/2026.
 
-import { ENV } from './_core/env';
+import "./_core/env"; // garante o .env carregado antes de ler process.env
 
-type StorageConfig = { baseUrl: string; apiKey: string };
+const CAMINHO_DO_ENVIO = "arquivo/enviar";
 
-function getStorageConfig(): StorageConfig {
-  const baseUrl = ENV.forgeApiUrl;
-  const apiKey = ENV.forgeApiKey;
-
-  if (!baseUrl || !apiKey) {
-    throw new Error(
-      "Storage proxy credentials missing: set BUILT_IN_FORGE_API_URL and BUILT_IN_FORGE_API_KEY"
-    );
+function lerConfig(): { urlDoGrupo: string; chave: string } {
+  const urlDoGrupo = (process.env.XANO_ARQUIVOS_URL ?? "").trim().replace(/\/+$/, "");
+  const chave = (process.env.XANO_ARQUIVOS_CHAVE ?? "").trim();
+  if (!urlDoGrupo || !chave) {
+    throw new Error("Armazenamento de arquivos não configurado: defina XANO_ARQUIVOS_URL e XANO_ARQUIVOS_CHAVE.");
   }
-
-  return { baseUrl: baseUrl.replace(/\/+$/, ""), apiKey };
-}
-
-function buildUploadUrl(baseUrl: string, relKey: string): URL {
-  const url = new URL("v1/storage/upload", ensureTrailingSlash(baseUrl));
-  url.searchParams.set("path", normalizeKey(relKey));
-  return url;
-}
-
-async function buildDownloadUrl(
-  baseUrl: string,
-  relKey: string,
-  apiKey: string
-): Promise<string> {
-  const downloadApiUrl = new URL(
-    "v1/storage/downloadUrl",
-    ensureTrailingSlash(baseUrl)
-  );
-  downloadApiUrl.searchParams.set("path", normalizeKey(relKey));
-  const response = await fetch(downloadApiUrl, {
-    method: "GET",
-    headers: buildAuthHeaders(apiKey),
-  });
-  return (await response.json()).url;
-}
-
-function ensureTrailingSlash(value: string): string {
-  return value.endsWith("/") ? value : `${value}/`;
-}
-
-function normalizeKey(relKey: string): string {
-  return relKey.replace(/^\/+/, "");
-}
-
-function toFormData(
-  data: Buffer | Uint8Array | string,
-  contentType: string,
-  fileName: string
-): FormData {
-  const blob =
-    typeof data === "string"
-      ? new Blob([data], { type: contentType })
-      : new Blob([data as any], { type: contentType });
-  const form = new FormData();
-  form.append("file", blob, fileName || "file");
-  return form;
-}
-
-function buildAuthHeaders(apiKey: string): HeadersInit {
-  return { Authorization: `Bearer ${apiKey}` };
+  return { urlDoGrupo, chave };
 }
 
 export async function storagePut(
@@ -72,31 +22,22 @@ export async function storagePut(
   data: Buffer | Uint8Array | string,
   contentType = "application/octet-stream"
 ): Promise<{ key: string; url: string }> {
-  const { baseUrl, apiKey } = getStorageConfig();
-  const key = normalizeKey(relKey);
-  const uploadUrl = buildUploadUrl(baseUrl, key);
-  const formData = toFormData(data, contentType, key.split("/").pop() ?? key);
-  const response = await fetch(uploadUrl, {
-    method: "POST",
-    headers: buildAuthHeaders(apiKey),
-    body: formData,
-  });
+  const { urlDoGrupo, chave } = lerConfig();
+  const key = relKey.replace(/^\/+/, "");
+  const nomeDoArquivo = key.split("/").pop() || "arquivo";
 
-  if (!response.ok) {
-    const message = await response.text().catch(() => response.statusText);
-    throw new Error(
-      `Storage upload failed (${response.status} ${response.statusText}): ${message}`
-    );
+  const form = new FormData();
+  form.append("chave", chave);
+  form.append("arquivo", new Blob([data as BlobPart], { type: contentType }), nomeDoArquivo);
+
+  const resposta = await fetch(`${urlDoGrupo}/${CAMINHO_DO_ENVIO}`, { method: "POST", body: form });
+  if (!resposta.ok) {
+    const detalhe = (await resposta.text().catch(() => resposta.statusText)).split(chave).join("***").slice(0, 300);
+    throw new Error(`Não foi possível salvar o arquivo (${resposta.status}): ${detalhe}`);
   }
-  const url = (await response.json()).url;
-  return { key, url };
-}
 
-export async function storageGet(relKey: string): Promise<{ key: string; url: string; }> {
-  const { baseUrl, apiKey } = getStorageConfig();
-  const key = normalizeKey(relKey);
-  return {
-    key,
-    url: await buildDownloadUrl(baseUrl, key, apiKey),
-  };
+  const corpo = (await resposta.json().catch(() => ({}))) as { url?: string; path?: string };
+  const url = corpo.url || (corpo.path ? new URL(corpo.path, urlDoGrupo).toString() : "");
+  if (!url) throw new Error("O Xano não devolveu o endereço do arquivo salvo.");
+  return { key, url };
 }

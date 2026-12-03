@@ -325,9 +325,10 @@ export default function CampaignWizard() {
 
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = ""; // permite escolher o mesmo arquivo de novo depois de um erro
     if (!file || !campaignId) return;
     if (!["image/png", "image/jpeg", "image/jpg"].includes(file.type)) {
-      toast.error("Apenas PNG e JPEG são suportados");
+      toast.error("Apenas PNG e JPEG são suportados. Salve a imagem num desses formatos e tente de novo.");
       return;
     }
     const reader = new FileReader();
@@ -345,6 +346,7 @@ export default function CampaignWizard() {
 
   const handleAttachmentUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = ""; // permite escolher o mesmo arquivo de novo depois de um erro
     if (!file || !campaignId) return;
     if (file.size > 10 * 1024 * 1024) { toast.error("Arquivo muito grande (máx. 10MB)"); return; }
     const reader = new FileReader();
